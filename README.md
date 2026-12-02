@@ -2,7 +2,7 @@
 
 Nature Remo Local API で赤外線を取得・保存・送信する API サーバー。Go の標準ライブラリのみで動作します。
 複数 Remo、家電ごとのボタン、信号 JSON の登録、削除に対応します。
-画面は [dashboard](https://github.com/home-lab-ksera/dashboard) の「リモコン」（`/remo`）にあります（2026-11-25 にこのリポジトリから移した）。
+画面は [dashboard](https://github.com/home-lab-ksera/dashboard) の「リモコン」（`/remo`）にあります。
 
 目的は **Nature のクラウド障害時の代替操作** です。操作に Cloud API や Nature の認証は使用しません。
 必要な赤外線信号を事前に保存し、障害時はその保存済みデータだけで Remo に送信します。
