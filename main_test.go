@@ -228,7 +228,8 @@ func TestRemoteFailureIsNotRetriedAndRedirectIsRejected(t *testing.T) {
 				case "invalid":
 					io.WriteString(w, `{"freq":38,"format":"ms","data":[1]}`)
 				case "oversized":
-					io.WriteString(w, strings.Repeat(" ", maxBody+1))
+					sig := []byte(`{"freq":38,"format":"us","data":[1]}`)
+					w.Write(append(bytes.Repeat([]byte(" "), maxBody+1-len(sig)), sig...))
 				}
 			})
 			a.client.Timeout = 20 * time.Millisecond
@@ -376,5 +377,105 @@ func TestSameOrigin(t *testing.T) {
 		if got := sameOrigin(r); got != want {
 			t.Errorf("Origin %q: got %v, want %v", origin, got, want)
 		}
+	}
+}
+
+func TestReceivedSignalAtSizeLimitIsAccepted(t *testing.T) {
+	sig := []byte(`{"freq":38,"format":"us","data":[1]}`)
+	_, _, server := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write(append(bytes.Repeat([]byte(" "), maxBody-len(sig)), sig...))
+	})
+	code, body := call(t, server, "POST", "/api/devices/living/capture", nil)
+	if code != 200 {
+		t.Fatalf("response at size limit rejected: %d %s", code, body)
+	}
+}
+
+func TestDuplicateButtonRequiresAllFieldsToMatch(t *testing.T) {
+	_, _, server := setup(t, func(w http.ResponseWriter, r *http.Request) {})
+	saveButton(t, server)
+	for _, b := range []Button{
+		{DeviceID: "living", Appliance: "照明", Name: "消灯", Signal: testSignal},
+		{DeviceID: "living", Appliance: "テレビ", Name: "点灯", Signal: testSignal},
+	} {
+		if code, body := call(t, server, "POST", "/api/buttons", b); code != 201 {
+			t.Fatalf("distinct button rejected: %d %s", code, body)
+		}
+	}
+}
+
+func TestButtonLimitBoundary(t *testing.T) {
+	a, _, server := setup(t, func(w http.ResponseWriter, r *http.Request) {})
+	a.store.mu.Lock()
+	for i := 0; i < maxButtons-1; i++ {
+		a.store.buttons = append(a.store.buttons, Button{ID: fmt.Sprintf("existing-%d", i), DeviceID: "living", Appliance: "照明", Name: fmt.Sprintf("点灯%d", i), Signal: testSignal})
+	}
+	a.store.mu.Unlock()
+	code, body := call(t, server, "POST", "/api/buttons", Button{DeviceID: "living", Appliance: "照明", Name: "上限", Signal: testSignal})
+	if code != 201 {
+		t.Fatalf("button at limit rejected: %d %s", code, body)
+	}
+	code, _ = call(t, server, "POST", "/api/buttons", Button{DeviceID: "living", Appliance: "照明", Name: "超過", Signal: testSignal})
+	if code != 409 {
+		t.Fatalf("button over limit accepted: %d", code)
+	}
+}
+
+func TestSignalValidationBoundaries(t *testing.T) {
+	for _, s := range []IRSignal{
+		{Freq: 30, Format: "us", Data: []int{1}},
+		{Freq: 80, Format: "us", Data: []int{1}},
+		{Freq: 38, Format: "us", Data: []int{10000000, 1}},
+		{Freq: 38, Format: "us", Data: append([]int{1}, make([]int, 15999)...)},
+	} {
+		if err := s.validate(); err != nil {
+			t.Errorf("boundary signal rejected: freq=%d len=%d: %v", s.Freq, len(s.Data), err)
+		}
+	}
+	for _, s := range []IRSignal{
+		{Freq: 29, Format: "us", Data: []int{1}},
+		{Freq: 81, Format: "us", Data: []int{1}},
+		{Freq: 38, Format: "us", Data: []int{-1, 1}},
+		{Freq: 38, Format: "us", Data: []int{10000001, 1}},
+		{Freq: 38, Format: "us", Data: append([]int{1}, make([]int, 16000)...)},
+	} {
+		if err := s.validate(); err == nil {
+			t.Errorf("invalid signal accepted: freq=%d len=%d", s.Freq, len(s.Data))
+		}
+	}
+}
+
+func TestOpenStoreRejectsInvalidButtons(t *testing.T) {
+	valid := Button{ID: "a", DeviceID: "living", Appliance: "照明", Name: "点灯", Signal: testSignal}
+	withID := valid
+	withID.ID = ""
+	badSignal := valid
+	badSignal.Signal = IRSignal{Freq: 1, Format: "us", Data: []int{1}}
+	for name, buttons := range map[string][]Button{
+		"empty id":       {withID},
+		"duplicate id":   {valid, valid},
+		"invalid signal": {badSignal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			data, err := json.Marshal(buttons)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "buttons.json"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := openStore(dir); err == nil {
+				t.Fatal("invalid store accepted")
+			}
+		})
+	}
+}
+
+func TestRemoClientHasTimeoutsAndNoProxy(t *testing.T) {
+	a := newApp(&Store{}, nil)
+	transport, ok := a.client.Transport.(*http.Transport)
+	if a.client.Timeout <= 0 || !ok || transport.ResponseHeaderTimeout <= 0 || transport.Proxy != nil {
+		t.Fatalf("unexpected client config: timeout=%v transport=%#v", a.client.Timeout, a.client.Transport)
 	}
 }
